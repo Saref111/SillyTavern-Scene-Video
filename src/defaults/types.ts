@@ -74,6 +74,8 @@ export interface SceneVideoSettings {
     cardOpenRouterModel: string;
     /** ComfyUI image workflow for cards (from SillyTavern's workflows). */
     cardComfyWorkflow: string;
+    /** Extra request parameters (a JSON object, e.g. LoRAs) for drawing cards, per provider. */
+    cardExtra: Partial<Record<CardProvider, string>>;
     /** What the person wears on a card: underwear, or nothing so the video model never copies clothes. */
     cardOutfit: CardOutfit;
     /** Card picture shape, e.g. "16:9", and resolution tier ("1k", "1.5k", "2k"). */
@@ -104,4 +106,6 @@ export interface AppearanceCard {
     promptVersion?: number;
     /** The outfit the description was written for. */
     outfit?: CardOutfit;
+    /** The description was written as notes for a reference picture (body, outfit, hidden features only). */
+    fromReference?: boolean;
 }

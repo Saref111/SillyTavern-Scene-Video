@@ -12,7 +12,8 @@ export const CARD_PROMPT_INSTRUCTION = `You describe how one person looks, for a
 Output ONLY the description, in English, one paragraph, 60–120 words, no preamble. Never use the person's name; start with "A real adult woman" or "A real adult man" and the age (always 18 or older).
 
 Include:
-- Age range, gender, ethnicity or skin tone, face shape, eye color, hair color, length and style, and every lasting feature from the description (tattoos, piercings, freckles, scars, glasses, jewelry worn every day).
+- Age range, gender, ethnicity or skin tone, face shape, eye color, hair color, length and style, and every lasting feature from the description (tattoos, piercings, freckles, scars, glasses, jewelry worn every day). Piercings and tattoos are part of the body, never clothing or accessories: always keep them and describe each one as a concrete visible object with material and exact place, for example "small silver barbell piercings through both nipples", "a silver ring in the navel".
+- Describe only what the person has. Never write negative sentences such as "no jewelry", "no scars", "no freckles", "nothing except": image models skip the negation and either draw the thing or drop everything near it.
 - Build is required and must state the actual weight: use concrete words such as "slim", "slender", "petite", "toned", "athletic", "slim waist". Translate vague words ("curvy", "thick", "voluptuous", "full-figured") into "slim with an hourglass figure, narrow waist". Write a heavy build only when the description states plainly that the person is overweight.
 - Breast size is required for a woman and must keep the size from the description: image models draw breasts smaller than written, so state it with a bra cup size and a visible-volume word: small → "small A-cup breasts", medium → "medium C-cup breasts", large → "large, heavy DD-cup breasts", very large or huge → "very large, heavy F-cup breasts". A slim frame never makes them smaller. Keep hips and buttocks as described ("wide rounded hips", "round buttocks").
 {{outfit}}
@@ -55,10 +56,10 @@ subject_definitions:
 <CHARACTER> character from <Picture 1>. Notes: {{description}}
 
 summary:
-[reference generation] static real photograph: a model casting reference sheet of <CHARACTER>, keep exactly the same face, hair, skin and body of <Picture 1>, full color.
+[reference generation] static real photograph: a model casting reference sheet of <CHARACTER>, keep exactly the same face, hair and skin of <Picture 1>; the body follows the notes where they describe it, otherwise <Picture 1>, full color.
 
 retention_analysis:
-<CHARACTER>: face and identity fully_preserved; clothing and pose follow the notes and the sheet.
+<CHARACTER>: face and identity fully_preserved; body, clothing and pose follow the notes and the sheet.
 
 detailed_description:
 The target is a static real photograph (not CGI, not a 3D render, not a game character, not an illustration) of a reference sheet showing <CHARACTER> from different angles, each element is separated and not overlapping. Natural skin with pores and small imperfections, true-to-life colors, soft even studio light, 85mm lens, sharp focus.
@@ -72,7 +73,7 @@ overall_soundscape: N/A
 non_diegetic_music: N/A`;
 
 /** Sheet prompt with a reference picture for other image models (OpenRouter, WaveSpeed edit models). */
-export const SHEET_FROM_PICTURE_PLAIN = `Real photograph, model casting reference sheet of the person in the attached picture: exactly one portrait, exactly three full-body figures and exactly six circles. Keep exactly the same face, hair, skin tone and body as in the picture. Not CGI, not a 3D render, not a game character, not an illustration: a real person shot in a photo studio, natural skin with pores and small imperfections, true-to-life colors, soft even studio light, 85mm lens, sharp focus. Notes about the person: {{description}}
+export const SHEET_FROM_PICTURE_PLAIN = `Real photograph, model casting reference sheet of the person in the attached picture: exactly one portrait, exactly three full-body figures and exactly six circles. Keep exactly the same face, hair and skin tone as in the picture; the body follows the notes where they describe it, otherwise the picture. Not CGI, not a 3D render, not a game character, not an illustration: a real person shot in a photo studio, natural skin with pores and small imperfections, true-to-life colors, soft even studio light, 85mm lens, sharp focus. Notes about the person: {{description}}
 
 {{layout}}
 
@@ -86,12 +87,28 @@ export const SHEET_FROM_TEXT_PLAIN = `Real photograph, model casting reference s
 The same person, the same body and the same look everywhere. No text, labels or watermarks.`;
 
 /** Bump when CARD_PROMPT_INSTRUCTION changes, so saved card prompts are written again. */
-export const CARD_PROMPT_VERSION = 8;
+export const CARD_PROMPT_VERSION = 9;
+
+/**
+ * With a reference picture the image model takes the face from the picture, so the LLM writes only notes about
+ * what the picture may not show: words about the face would compete with the picture and change it.
+ */
+export const CARD_NOTES_INSTRUCTION = `You write short notes for an image model that draws a character reference sheet of a person from a reference picture. The picture already shows the face, so the notes add only what the picture may not show: it is often a portrait, and the person in it wears clothes.
+
+Output ONLY the notes, in English, one paragraph, 25–70 words, no preamble. Never use the person's name; start with "Adult woman" or "Adult man" and the age (always 18 or older).
+
+Include:
+- Build is required and must state the actual weight: use concrete words such as "slim", "slender", "petite", "toned", "athletic", "slim waist". Translate vague words ("curvy", "thick", "voluptuous", "full-figured") into "slim with an hourglass figure, narrow waist". Write a heavy build only when the description states plainly that the person is overweight.
+- Breast size is required for a woman and must keep the size from the description, with a bra cup size and a visible-volume word: small → "small A-cup breasts", medium → "medium C-cup breasts", large → "large, heavy DD-cup breasts", very large or huge → "very large, heavy F-cup breasts". A slim frame never makes them smaller. Hips and buttocks as described.
+- Every tattoo, piercing, scar or birthmark on the body, as a concrete visible object with material and exact place, for example "small silver barbell piercings through both nipples", "a silver ring in the navel".
+{{outfit}}
+
+Never describe the face, eyes, hair, skin tone or makeup: the picture defines them. Never write negative sentences such as "no jewelry", "no scars": describe only what the person has.`;
 
 /** The clothing rule of the card description, by the outfit chosen in the cards popup. */
 export const CARD_OUTFIT_RULES = {
     underwear: '- Clothing: underwear only, so the sheet shows the real figure; the clips dress the person. Use the underwear this person would wear if the description suggests it (style and color), otherwise plain matching cotton underwear: a simple bra and briefs for a woman, boxer briefs for a man. Always opaque and fully covering, barefoot. Name its color. No other garments. Never write that the person is naked, nude or topless: the sheet always shows underwear. End the description with the sentence about the underwear.',
-    nude: '- Clothing: none. The person is fully nude and barefoot, standing in a neutral, non-sexual reference pose, so the sheet shows only the body and the clips dress the person. No clothes, underwear, shoes or accessories except jewelry worn every day. End the description with "fully nude, barefoot".',
+    nude: '- Clothing: none. The person is fully nude and barefoot, standing in a neutral, non-sexual reference pose, so the sheet shows only the body and the clips dress the person. Keep every piercing, tattoo and everyday jewelry: they stay on a nude card. End the description with "fully nude, barefoot", or "fully nude except for her piercings, barefoot" (his) when the person has piercings.',
 };
 
 /** Sentences about nudity are dropped from a card description, which must always show underwear. */

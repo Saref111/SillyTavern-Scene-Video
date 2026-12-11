@@ -24,7 +24,9 @@ const WS_BASE = 'https://api.wavespeed.ai/api/v3';
 /** WaveSpeed's model catalog per API key, cached for an hour. */
 const wavespeedModelsCache = new Map();
 const WAVESPEED_MODELS_CACHE_MS = 60 * 60 * 1000;
-// Reference pictures need public URLs: they go to uguu.se, which deletes files after 3 hours.
+// Reference pictures need public URLs: with a WaveSpeed key they go to WaveSpeed's own media storage,
+// otherwise (or if that fails) to uguu.se, which deletes files after 3 hours.
+const WAVESPEED_UPLOAD_URL = 'https://api.wavespeed.ai/api/v3/media/uploads';
 const IMAGE_HOST_URL = 'https://uguu.se/upload';
 const IMAGE_HOST_CACHE_MS = 2 * 60 * 60 * 1000;
 const OR_HEADERS = { 'HTTP-Referer': 'https://sillytavern.app', 'X-Title': 'SillyTavern' };
@@ -106,7 +108,39 @@ function withoutNulls(obj) {
 /** sha1 of the image -> { url, at }, so the same card isn't uploaded again for every clip. */
 const hostedImages = new Map();
 
-async function hostImage({ data, format }, signal) {
+/** Uploads to WaveSpeed's media storage: a ticket from the API, then the bytes to its signed URL (without the key). */
+async function uploadToWaveSpeed(buffer, ext, key, signal) {
+    const contentType = ext === 'jpg' ? 'image/jpeg' : `image/${ext}`;
+    const ticket = await fetchJson(WAVESPEED_UPLOAD_URL, {
+        method: 'POST',
+        headers: { 'Authorization': `Bearer ${key}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filename: `card.${ext}`, size: buffer.length, content_type: contentType }),
+        signal,
+    }, 'Reference picture upload (WaveSpeed)');
+    const upload = ticket?.data?.upload;
+    const url = ticket?.data?.download_url;
+    if (!upload?.url || !url) throw new HttpError(502, `WaveSpeed upload returned no URL: ${JSON.stringify(ticket?.data ?? ticket).slice(0, 300)}`);
+    const put = await fetch(upload.url, { method: upload.method || 'PUT', headers: upload.headers || { 'Content-Type': contentType }, body: buffer, signal });
+    if (!put.ok) throw new HttpError(502, `Reference picture upload (WaveSpeed storage) failed: ${put.status} ${(await put.text()).slice(0, 300)}`);
+    return url;
+}
+
+async function uploadToUguu(buffer, ext, hash, signal) {
+    const form = new FormData();
+    form.append('files[]', new Blob([buffer], { type: ext === 'jpg' ? 'image/jpeg' : `image/${ext}` }), `card-${hash.slice(0, 10)}.${ext}`);
+    let result;
+    try {
+        result = await fetchJson(IMAGE_HOST_URL, { method: 'POST', body: form, signal }, 'Reference picture upload (uguu.se)');
+    } catch (error) {
+        if (error instanceof HttpError) throw error;
+        throw new HttpError(502, `Reference picture upload (uguu.se) failed: ${error?.cause?.code || error?.message || error}. Set a WaveSpeed key to upload there instead.`);
+    }
+    const url = result?.files?.[0]?.url;
+    if (!url) throw new HttpError(502, `uguu.se returned no URL: ${JSON.stringify(result).slice(0, 300)}`);
+    return url;
+}
+
+async function hostImage({ data, format }, wavespeedKey, signal) {
     const buffer = Buffer.from(String(data || ''), 'base64');
     if (!buffer.length) throw new HttpError(400, 'A reference picture is empty');
     const hash = crypto.createHash('sha1').update(buffer).digest('hex');
@@ -114,19 +148,25 @@ async function hostImage({ data, format }, signal) {
     if (cached && Date.now() - cached.at < IMAGE_HOST_CACHE_MS) return cached.url;
 
     const ext = /^(png|jpe?g|webp)$/i.test(format) ? format.toLowerCase().replace('jpeg', 'jpg') : 'png';
-    const form = new FormData();
-    form.append('files[]', new Blob([buffer], { type: ext === 'jpg' ? 'image/jpeg' : `image/${ext}` }), `card-${hash.slice(0, 10)}.${ext}`);
-    const result = await fetchJson(IMAGE_HOST_URL, { method: 'POST', body: form, signal }, 'Reference picture upload (uguu.se)');
-    const url = result?.files?.[0]?.url;
-    if (!url) throw new HttpError(502, `uguu.se returned no URL: ${JSON.stringify(result).slice(0, 300)}`);
+    let url;
+    if (wavespeedKey) {
+        try {
+            url = await uploadToWaveSpeed(buffer, ext, wavespeedKey, signal);
+        } catch (error) {
+            if (signal?.aborted) throw error;
+            console.warn('[scene-video] WaveSpeed upload failed, trying uguu.se:', error?.message ?? error);
+        }
+    }
+    url ??= await uploadToUguu(buffer, ext, hash, signal);
     hostedImages.set(hash, { url, at: Date.now() });
     return url;
 }
 
-async function hostReferences(references, signal) {
+async function hostReferences(request, references, signal) {
     if (!Array.isArray(references) || !references.length) return [];
+    const wavespeedKey = readSecret(request.user.directories, SECRET_WAVESPEED);
     const urls = [];
-    for (const ref of references.slice(0, 3)) urls.push(await hostImage(ref, signal));
+    for (const ref of references.slice(0, 3)) urls.push(await hostImage(ref, wavespeedKey, signal));
     console.info('[scene-video] Reference pictures', urls);
     return urls;
 }
@@ -323,7 +363,7 @@ async function generateWaveSpeedImage(request, signal) {
     // A reference picture (an edit model) needs a public link; edit models take "images" (a list) or "image".
     const pictures = {};
     if (Array.isArray(b.references) && b.references.length) {
-        const urls = await hostReferences(b.references, signal);
+        const urls = await hostReferences(request, b.references, signal);
         const doc = await modelDoc(modelPath, signal);
         if (doc.includes('**`images`**') || !doc.includes('**`image`**')) pictures.images = urls;
         else pictures.image = urls[0];
@@ -333,7 +373,7 @@ async function generateWaveSpeedImage(request, signal) {
     return runWaveSpeed(modelPath, body, { 'Authorization': `Bearer ${key}` }, signal);
 }
 
-// ---------- OpenRouter images (cards drawn from a reference picture) ----------
+// ---------- OpenRouter images (appearance cards, with or without a reference picture) ----------
 
 async function generateOpenRouterImage(request, signal) {
     const key = getKey(request, SECRET_OPENROUTER, 'OpenRouter');
@@ -352,6 +392,7 @@ async function generateOpenRouterImage(request, signal) {
             messages: [{ role: 'user', content }],
             modalities: ['image', 'text'],
             image_config: b.aspect ? { aspect_ratio: b.aspect } : undefined,
+            ...(b.extra && typeof b.extra === 'object' ? b.extra : {}),
         }),
         signal,
     }, 'OpenRouter image');
@@ -427,7 +468,7 @@ export async function init(router) {
             if (!request.body.prompt) {
                 throw new HttpError(400, 'Prompt is empty');
             }
-            request.body.referenceUrls = await hostReferences(request.body.references, controller.signal);
+            request.body.referenceUrls = await hostReferences(request, request.body.references, controller.signal);
             const result = await fn(request, controller.signal);
             res.send(result);
         } catch (error) {

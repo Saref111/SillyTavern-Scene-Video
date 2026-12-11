@@ -4,8 +4,8 @@
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import type { CardProvider } from '../defaults';
-import { CARD_DEFAULT_UNDERWEAR, CARD_NUDITY, CARD_OUTFIT_RULES, CARD_UNDERWEAR, CARD_PROMPT_INSTRUCTION, CARD_PROMPT_VERSION, cardPixels, sheetFromPicturePrompt, sheetFromTextPrompt } from '../defaults';
-import { generateCardImage, generateComfyImage, generateOpenRouterCardImage } from '../backends';
+import { CARD_DEFAULT_UNDERWEAR, CARD_NOTES_INSTRUCTION, CARD_NUDITY, CARD_OUTFIT_RULES, CARD_UNDERWEAR, CARD_PROMPT_INSTRUCTION, CARD_PROMPT_VERSION, cardPixels, sheetFromPicturePrompt, sheetFromTextPrompt } from '../defaults';
+import { generateCardImage, generateComfyImage, generateOpenRouterCardImage, parseExtra } from '../backends';
 import { ctx } from '../core/context';
 import { settings } from '../core/settings';
 import { cleanText, truncate } from '../core/text';
@@ -22,7 +22,11 @@ function recentStory(count = 8): string {
     return chat.slice(-count).filter((m: any) => !m.is_system).map((m: any) => `${m.name}: ${truncate(cleanText(m.mes), 1200)}`).join('\n\n');
 }
 
-export async function writeCardPrompt(person: Person): Promise<string> {
+/**
+ * Asks the LLM how the person looks. With a reference picture it writes only notes (build, outfit, hidden
+ * features), since words about the face would compete with the picture.
+ */
+export async function writeCardPrompt(person: Person, fromReference = false): Promise<string> {
     const description = truncate(cleanText(person.description), 3000);
     let task: string;
     if (person.kind === 'extra') {
@@ -31,8 +35,8 @@ export async function writeCardPrompt(person: Person): Promise<string> {
         task = `[Person description]\n${description || 'No description. Draw an ordinary adult.'}`;
     }
     const s = settings();
-    const instruction = CARD_PROMPT_INSTRUCTION.replace('{{outfit}}', CARD_OUTFIT_RULES[s.cardOutfit] ?? CARD_OUTFIT_RULES.underwear);
-    const raw = await callLlm(s, instruction, `${task}\n\nWrite the description now.`, 400);
+    const instruction = (fromReference ? CARD_NOTES_INSTRUCTION : CARD_PROMPT_INSTRUCTION).replace('{{outfit}}', CARD_OUTFIT_RULES[s.cardOutfit] ?? CARD_OUTFIT_RULES.underwear);
+    const raw = await callLlm(s, instruction, `${task}\n\nWrite the ${fromReference ? 'notes' : 'description'} now.`, 400);
     const text = cleanText(cleanLlmOutput(raw)).replace(/^["'«]|["'»]$/g, '').trim();
     if (!text) throw new Error('The LLM returned an empty description.');
     return s.cardOutfit === 'nude' ? withNudity(text) : withUnderwear(text);
@@ -57,12 +61,19 @@ export function withUnderwear(description: string): string {
     return text;
 }
 
-/** Lets the user edit the image prompt; null when cancelled. */
-export async function confirmCardPrompt(person: Person, prompt: string): Promise<string | null> {
+/**
+ * Lets the user edit the image prompt; null when cancelled. With a reference picture the notes may be left
+ * empty: the sheet is then drawn from the picture alone.
+ */
+export async function confirmCardPrompt(person: Person, prompt: string, fromReference = false): Promise<string | null> {
     const c = ctx();
-    const value = await c.Popup.show.input(`Appearance card: ${person.name}`, 'How the person looks. The character sheet layout is added automatically. Edit it if needed.', prompt, { rows: 8, wide: true, okButton: 'Draw' });
-    const text = String(value ?? '').trim();
-    return text || null;
+    const hint = fromReference
+        ? 'Notes for drawing from the reference picture: only what the picture doesn\'t show (build, outfit on the card, piercings, tattoos). The face comes from the picture. Leave empty to draw from the picture alone.'
+        : 'How the person looks. The character sheet layout is added automatically. Edit it if needed.';
+    const value = await c.Popup.show.input(`Appearance card: ${person.name}`, hint, prompt, { rows: 8, wide: true, okButton: 'Draw' });
+    if (value === null || value === undefined) return null;
+    const text = String(value).trim();
+    return text || (fromReference ? '' : null);
 }
 
 async function saveImage(base64: string, format: string, person: Person, suffix = ''): Promise<string> {
@@ -153,20 +164,9 @@ async function drawSillyTavern(prompt: string): Promise<string> {
     return String(url);
 }
 
-/** OpenRouter through SillyTavern's endpoint (the key from SillyTavern's API connections). */
-async function drawOpenRouter(prompt: string, model: string): Promise<{ data: string; format: string }> {
-    const res = await fetch('/api/openrouter/image/generate', {
-        method: 'POST',
-        headers: ctx().getRequestHeaders(),
-        body: JSON.stringify({ model, prompt, aspect_ratio: closestRatio(settings().cardAspect, OPENROUTER_RATIOS) }),
-    });
-    if (!res.ok) {
-        const text = (await res.text()).trim();
-        throw new Error(`OpenRouter could not draw the picture: ${text && !text.startsWith('<') ? text : `HTTP ${res.status}`}. Check the key and the model in SillyTavern.`);
-    }
-    const data = await res.json();
-    if (!data?.image) throw new Error('OpenRouter returned no picture.');
-    return { data: data.image, format: data.format || 'png' };
+/** The extra request parameters for the provider's card requests (e.g. LoRAs), from the cards popup. */
+function cardExtra(provider: CardProvider): Record<string, unknown> {
+    return parseExtra(settings().cardExtra[provider] ?? '', `Extra params for ${CARD_PROVIDERS[provider]} cards`);
 }
 
 /** Draws the sheet from the person's reference picture (WaveSpeed edit model or OpenRouter); returns the saved path. */
@@ -181,8 +181,9 @@ async function drawFromReference(person: Person, description: string, reference:
     const picture = await imageToBase64(reference);
     const prompt = sheetFromPicturePrompt(description, model);
     const image = provider === 'wavespeed'
+        // The extra params (LoRAs) belong to the text-to-image model, not to WaveSpeed's image-to-image model.
         ? await generateCardImage(prompt, model, s.cardAspect, s.cardResolution, [picture])
-        : await generateOpenRouterCardImage(prompt, model, closestRatio(s.cardAspect, OPENROUTER_RATIOS), [picture]);
+        : await generateOpenRouterCardImage(prompt, model, closestRatio(s.cardAspect, OPENROUTER_RATIOS), [picture], cardExtra(provider));
     return saveImage(image.data, image.format, person);
 }
 
@@ -200,8 +201,10 @@ export async function drawCard(person: Person, description: string) {
     const s = settings();
     const reference = getReference(person.key);
     if (reference) {
-        const url = await drawFromReference(person, description, reference);
-        setCard(person.key, { image: url, prompt: description, promptVersion: CARD_PROMPT_VERSION, outfit: s.cardOutfit });
+        // Empty notes: the picture alone, with only the outfit of the card.
+        const notes = description || (s.cardOutfit === 'nude' ? 'Fully nude, barefoot.' : 'In plain underwear, barefoot.');
+        const url = await drawFromReference(person, notes, reference);
+        setCard(person.key, { image: url, prompt: description, promptVersion: CARD_PROMPT_VERSION, outfit: s.cardOutfit, fromReference: true });
         await checkShape(url);
         return;
     }
@@ -215,9 +218,9 @@ export async function drawCard(person: Person, description: string) {
     } else {
         const { width, height } = cardPixels(s.cardAspect, s.cardResolution);
         const image = provider === 'wavespeed'
-            ? await generateCardImage(prompt, model, s.cardAspect, s.cardResolution)
+            ? await generateCardImage(prompt, model, s.cardAspect, s.cardResolution, undefined, cardExtra(provider))
             : provider === 'openrouter'
-                ? await drawOpenRouter(prompt, model)
+                ? await generateOpenRouterCardImage(prompt, model, closestRatio(s.cardAspect, OPENROUTER_RATIOS), [], cardExtra(provider))
                 : await generateComfyImage(prompt, model, s.comfyUrl, width, height);
         url = await saveImage(image.data, image.format, person);
     }

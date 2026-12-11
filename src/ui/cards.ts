@@ -47,7 +47,7 @@ function rowHtml(p: Person): string {
             <div class="menu_button menu_button_icon" data-card="draw" title="${reference ? 'Draw a character sheet from the reference picture (same face) with the provider and model above' : 'Draw a character sheet from a description with the provider and model above'}"><i class="fa-solid fa-paintbrush"></i>Draw</div>
             <div class="menu_button fa-solid fa-upload" data-card="file" title="Use a picture from your computer"></div>
             ${p.avatarUrl ? '<div class="menu_button fa-solid fa-id-badge" data-card="avatar" title="Use the avatar as is"></div>' : ''}
-            ${card ? '<div class="menu_button fa-solid fa-image" data-card="remove" title="Remove the picture"></div>' : ''}
+            ${card ? '<div class="menu_button fa-solid fa-xmark" data-card="remove" title="Remove the picture"></div>' : ''}
             ${p.extra ? '<div class="menu_button fa-solid fa-trash" data-card="delete" title="Delete this person"></div>' : ''}
         </div>
         <div class="scene-video-card-ref flex-container flexGap5 alignItemsCenter">
@@ -93,13 +93,15 @@ async function run(person: Person, action: () => Promise<void>) {
 
 async function draw(person: Person) {
     const saved = getCard(person.key);
-    // A saved description is reused only if it was written by these rules and for this outfit.
-    const fresh = saved?.promptVersion === CARD_PROMPT_VERSION && (saved.outfit ?? 'underwear') === settings().cardOutfit;
+    const fromReference = !!getReference(person.key);
+    // A saved description is reused only if it was written by these rules, for this outfit and for the same
+    // way of drawing (a full description, or notes for a reference picture).
+    const fresh = saved?.promptVersion === CARD_PROMPT_VERSION && (saved.outfit ?? 'underwear') === settings().cardOutfit && !!saved.fromReference === fromReference;
     let prompt = fresh ? (saved?.prompt ?? '') : '';
-    if (!prompt) {
+    if (!fresh || (!prompt && !fromReference)) {
         const toast = toastr.info(`Writing the picture prompt for ${person.name}…`, 'Scene Video', { timeOut: 0, extendedTimeOut: 0 });
         try {
-            prompt = await writeCardPrompt(person);
+            prompt = await writeCardPrompt(person, fromReference);
         } catch (error: any) {
             toastr.error(String(error?.message ?? error), 'Scene Video');
             return;
@@ -107,8 +109,8 @@ async function draw(person: Person) {
             toastr.clear(toast);
         }
     }
-    const final = await confirmCardPrompt(person, prompt);
-    if (!final) return;
+    const final = await confirmCardPrompt(person, prompt, fromReference);
+    if (final === null) return;
     await run(person, () => drawCard(person, final));
 }
 
@@ -176,6 +178,10 @@ async function renderModels(force = false) {
     const status = root.find('.scene-video-card-model-status');
     root.find('.scene-video-card-model').toggle(!!source);
     root.find('.scene-video-card-edit').toggle(provider === 'wavespeed');
+    // SillyTavern and ComfyUI keep their own parameters (Image Generation settings, the workflow).
+    root.find('.scene-video-card-extra').toggle(provider === 'wavespeed' || provider === 'openrouter');
+    root.find('[data-card-extra]').val(settings().cardExtra[provider] ?? '');
+    checkExtra();
     if (provider === 'wavespeed') renderEditModels(force);
     if (!source) {
         status.text('Uses the source and model from SillyTavern\'s Image Generation settings.');
@@ -202,6 +208,25 @@ async function renderModels(force = false) {
         : provider === 'comfy'
             ? `${count} workflows. An image workflow with "%prompt%", "%width%" and "%height%" placeholders.`
             : `${count} image models.`);
+}
+
+/** Shows whether the provider's extra params are a valid JSON object. */
+function checkExtra() {
+    if (!root) return;
+    const s = settings();
+    const raw = (s.cardExtra[s.cardProvider] ?? '').trim();
+    let message = '';
+    if (raw) {
+        try {
+            const value = JSON.parse(raw);
+            message = value && typeof value === 'object' && !Array.isArray(value)
+                ? `✅ ${Object.keys(value).join(', ') || 'empty object'}`
+                : '⚠️ Must be a JSON object, e.g. {"seed": 42}';
+        } catch (error: any) {
+            message = `⚠️ Invalid JSON: ${error?.message ?? error}`;
+        }
+    }
+    root.find('.scene-video-card-extra-status').text(message);
 }
 
 /** WaveSpeed draws from a reference with an image-to-image model, chosen separately. */
@@ -234,6 +259,11 @@ export async function openCardsPopup() {
     </div>
     <div class="scene-video-card-size flex-container flexGap5 alignItemsCenter scene-video-card-edit">
         <label class="scene-video-card-model flex1">With a reference <select class="text_pole" data-card-edit-model></select></label>
+    </div>
+    <div class="scene-video-card-extra">
+        <label>Extra params (JSON) <small class="scene-video-hint">added to card requests of this provider with the model above (on WaveSpeed not to the “With a reference” model), e.g. LoRAs made for this model</small></label>
+        <textarea class="text_pole" rows="3" data-card-extra placeholder='{"loras": [{"path": "https://…", "scale": 1}]}'></textarea>
+        <small class="scene-video-hint scene-video-card-extra-status"></small>
     </div>
     <small class="scene-video-hint scene-video-card-model-status"></small>
     <div class="scene-video-card-size flex-container flexGap5 alignItemsCenter">
@@ -271,6 +301,12 @@ export async function openCardsPopup() {
         setCardModel(this.value);
     });
     root.on('click', '[data-card-models-refresh]', () => renderModels(true));
+    root.on('input', '[data-card-extra]', function (this: HTMLTextAreaElement) {
+        const s = settings();
+        s.cardExtra[s.cardProvider] = this.value;
+        save();
+        checkExtra();
+    });
     root.on('change', '[data-card-edit-model]', function (this: HTMLSelectElement) {
         settings().cardEditModel = this.value;
         save();

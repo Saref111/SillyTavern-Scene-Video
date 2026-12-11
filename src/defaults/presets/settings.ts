@@ -37,6 +37,7 @@ export const DEFAULT_SETTINGS: SceneVideoSettings = {
     cardEditModel: 'wavespeed-ai/minimax-h3/image-edit',
     cardRefs: {},
     cardComfyWorkflow: '',
+    cardExtra: {},
     cardOutfit: 'underwear',
     cardAspect: '16:9',
     cardResolution: '1k',
