@@ -7,7 +7,8 @@ import type { Aspect, AudioMode, BackendId, CameraMode, PromptFormat, ShotMode }
 import { saveWaveSpeedKey } from '../../backends';
 import { syncButtons } from '../../chat/button';
 import { cloudCfg, look, save, settings } from '../../core/settings';
-import { CUSTOM_MODEL, refreshComfyWorkflows, refreshPluginStatus, renderBackendSection, renderPromptFormat, showOpenRouterModels } from './backend';
+import { adviseCardModel, CUSTOM_MODEL, refreshComfyWorkflows, refreshModels, refreshPluginStatus, renderBackendSection, renderPromptFormat, showOpenRouterModels } from './backend';
+import { openCardsPopup } from '../cards';
 import { initProfileSelect } from './profile';
 
 /** Puts the saved settings into the settings panel controls. */
@@ -27,6 +28,7 @@ export function syncSettingsUI() {
     $('#scene_video_context').val(s.contextMessages);
     $('#scene_video_response_length').val(s.responseLength);
     $('#scene_video_two_step').prop('checked', s.twoStep);
+    $('#scene_video_use_cards').prop('checked', s.useCards);
     $('#scene_video_profile').val(s.promptProfile);
     $('#scene_video_system').val(s.systemPrompt);
     $('#scene_video_format').val(s.promptFormat);
@@ -56,6 +58,7 @@ export function initSettingsUI() {
     container.append(settingsHtml);
 
     initProfileSelect();
+    $('#scene_video_open_cards').on('click', () => openCardsPopup());
     syncSettingsUI();
 
     bindInput('#scene_video_enabled', (_v, c) => { settings().enabled = c; syncButtons(); });
@@ -90,6 +93,11 @@ export function initSettingsUI() {
     bindInput('#scene_video_seconds', v => { settings().seconds = Number(v) || DEFAULT_SETTINGS.seconds; });
     bindInput('#scene_video_aspect', v => { look(settings()).aspect = v as Aspect; });
     bindInput('#scene_video_two_step', (_v, c) => { settings().twoStep = c; });
+    bindInput('#scene_video_use_cards', (_v, c) => { settings().useCards = c; });
+    // A checkbox fires both "input" and "change", so the notice listens to "change" only.
+    $('#scene_video_use_cards').on('change', function (this: HTMLInputElement) {
+        if (this.checked) adviseCardModel();
+    });
     bindInput('#scene_video_shots', v => { settings().shotMode = v as ShotMode; });
     bindInput('#scene_video_camera', v => { settings().cameraMode = v as CameraMode; renderLook(); });
     bindInput('#scene_video_audio_mode', v => { settings().audioMode = v as AudioMode; });
@@ -101,6 +109,7 @@ export function initSettingsUI() {
 
     $('#scene_video_comfy_refresh').on('click', refreshComfyWorkflows);
     $('#scene_video_or_models').on('click', showOpenRouterModels);
+    $('#scene_video_models_refresh').on('click', () => refreshModels(true));
     $('#scene_video_ws_key_save').on('click', async () => {
         const value = String($('#scene_video_ws_key').val() ?? '').trim();
         if (!value) return;

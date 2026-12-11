@@ -58,4 +58,54 @@ export interface SceneVideoSettings {
     /** Instruction for the MiniMax H3 structured format. */
     systemPromptH3: string;
     looks: Record<CameraMode, Look>;
+    /** Send appearance cards of the people on screen to the video model as reference pictures. */
+    useCards: boolean;
+    /** Appearance cards by owner: "char:<avatar file>" or "persona:<avatar file>". */
+    cards: Record<string, AppearanceCard>;
+    /** WaveSpeed text-to-image model used to draw cards. */
+    cardImageModel: string;
+    /** Who draws cards: SillyTavern's Image Generation, WaveSpeed, OpenRouter or a ComfyUI workflow. */
+    cardProvider: CardProvider;
+    /** WaveSpeed image-to-image model for cards drawn from a reference picture. */
+    cardEditModel: string;
+    /** Reference pictures for drawing cards, by card key (an image path or the avatar URL). */
+    cardRefs: Record<string, string>;
+    /** OpenRouter image model for cards. */
+    cardOpenRouterModel: string;
+    /** ComfyUI image workflow for cards (from SillyTavern's workflows). */
+    cardComfyWorkflow: string;
+    /** Extra request parameters (a JSON object, e.g. LoRAs) for drawing cards, per provider. */
+    cardExtra: Partial<Record<CardProvider, string>>;
+    /** What the person wears on a card: underwear, or nothing so the video model never copies clothes. */
+    cardOutfit: CardOutfit;
+    /** Card picture shape, e.g. "16:9", and resolution tier ("1k", "1.5k", "2k"). */
+    cardAspect: string;
+    cardResolution: string;
+    /** People of a story who aren't SillyTavern characters, by "char:<avatar>" or "group:<id>". */
+    extraPeople: Record<string, ExtraPerson[]>;
+}
+
+export type CardProvider = 'st' | 'wavespeed' | 'openrouter' | 'comfy';
+export type CardOutfit = 'underwear' | 'nude';
+
+/** Someone in the scene who isn't a SillyTavern character, e.g. a friend or a stranger from the story. */
+export interface ExtraPerson {
+    id: string;
+    name: string;
+    /** Appearance in words; the LLM draws the card from it. */
+    description: string;
+}
+
+/** A reference picture that keeps a person's face and body the same across clips. */
+export interface AppearanceCard {
+    /** Path of the saved image, e.g. "user/images/scene-video-cards/kelsey.png". */
+    image: string;
+    /** The image prompt the card was drawn from, if it was generated. */
+    prompt?: string;
+    /** CARD_PROMPT_VERSION the prompt was written for; older prompts are written again. */
+    promptVersion?: number;
+    /** The outfit the description was written for. */
+    outfit?: CardOutfit;
+    /** The description was written as notes for a reference picture (body, outfit, hidden features only). */
+    fromReference?: boolean;
 }

@@ -1,6 +1,8 @@
 // Pre-generation popup: per-clip settings that can be changed before every video without opening the settings panel.
-import { Aspect, AUDIO_MODES, AudioMode, BackendId, CAMERA_MODES, CameraMode, H3_MODEL_PATTERN, MODEL_SUGGESTIONS, SceneVideoSettings, ShotMode } from '../defaults';
+import { Aspect, AUDIO_MODES, AudioMode, BackendId, CAMERA_MODES, CameraMode, H3_MODEL_PATTERN, SceneVideoSettings, ShotMode } from '../defaults';
 import { listComfyWorkflows } from '../backends';
+import { knownModels, loadModels } from './models';
+import type { CloudBackend, ModelOption } from './models';
 
 export interface PreflightInput {
     settings: SceneVideoSettings;
@@ -8,6 +10,8 @@ export interface PreflightInput {
     direction?: string;
     /** False when a ready prompt was given: the LLM fields are then hidden. */
     needsPrompt: boolean;
+    /** People of the chat who have an appearance card. */
+    cards?: { key: string; name: string; persona: boolean }[];
 }
 
 export interface PreflightResult {
@@ -16,6 +20,8 @@ export interface PreflightResult {
     focus?: string;
     direction?: string;
     saveAsDefault: boolean;
+    /** Card keys the LLM may use for this clip; undefined when no cards were offered. */
+    cardKeys?: string[];
 }
 
 const RESOLUTIONS = ['', '480p', '540p', '720p', '768p', '1080p', '2K', '4K'];
@@ -28,6 +34,12 @@ const SHOTS: Record<ShotMode, string> = {
 
 const esc = (text: unknown) => String(text ?? '').replace(/[&<>"']/g, ch => `&#${ch.charCodeAt(0)};`);
 const options = (pairs: [string, string][]) => pairs.map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join('');
+
+function cardsHtml(input: PreflightInput): string {
+    if (!input.cards?.length || !input.needsPrompt) return '';
+    const boxes = input.cards.map(c => `<label class="checkbox_label"><input type="checkbox" data-card-key="${esc(c.key)}" checked /> ${esc(c.name)}${c.persona ? ' <small>(you; skipped in POV)</small>' : ''}</label>`).join('');
+    return `<div class="pf-cards"><label>Appearance cards <small>(the LLM sends only the people on screen, at most 3)</small></label>${boxes}</div>`;
+}
 
 function formHtml(input: PreflightInput): string {
     const profiles: { id: string; name: string }[] = SillyTavern.getContext().extensionSettings.connectionManager?.profiles ?? [];
@@ -81,6 +93,7 @@ function formHtml(input: PreflightInput): string {
             <textarea data-pf="direction" class="text_pole" rows="2"></textarea>
         </label>
     </div>
+    ${cardsHtml(input)}
     <label class="checkbox_label"><input type="checkbox" data-pf="saveAsDefault" /> Save these as the default settings</label>
 </div>`;
 }
@@ -97,11 +110,17 @@ export async function showPreflight(input: PreflightInput): Promise<PreflightRes
     const renderBackend = () => {
         form.find('.pf-cloud').toggle(s.backend !== 'comfy');
         form.find('.pf-comfy').toggle(s.backend === 'comfy');
+        form.find('.pf-cards').toggle(s.backend !== 'comfy');
         const cfg = cloud();
         if (cfg) {
             field('model').val(cfg.model);
-            const list = form.find('#scene_video_pf_models').empty();
-            for (const id of MODEL_SUGGESTIONS[s.backend as 'openrouter' | 'wavespeed']) list.append($('<option></option>').val(id));
+            const backend = s.backend as CloudBackend;
+            const fill = (models: ModelOption[]) => {
+                const list = form.find('#scene_video_pf_models').empty();
+                for (const m of models) list.append($('<option></option>').val(m.id).text(m.label));
+            };
+            fill(knownModels(backend));
+            loadModels(backend).then(models => { if (s.backend === backend) fill(models); });
             const res = field('resolution');
             if (cfg.resolution && !res.find('option').filter((_i: number, o: HTMLOptionElement) => o.value === cfg.resolution).length) {
                 res.append($('<option></option>').val(cfg.resolution).text(cfg.resolution));
@@ -176,5 +195,8 @@ export async function showPreflight(input: PreflightInput): Promise<PreflightRes
         focus: String(field('focus').val() ?? '').trim() || undefined,
         direction: String(field('direction').val() ?? '').trim() || undefined,
         saveAsDefault: field('saveAsDefault').prop('checked'),
+        cardKeys: input.cards?.length
+            ? form.find('[data-card-key]:checked').map((_i: number, el: HTMLElement) => el.dataset.cardKey).get()
+            : undefined,
     };
 }

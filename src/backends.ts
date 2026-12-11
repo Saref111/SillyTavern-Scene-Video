@@ -14,6 +14,8 @@ interface GenerateArgs {
     negative: string;
     settings: SceneVideoSettings;
     signal: AbortSignal;
+    /** Appearance card pictures (base64), referred to as <Picture 1..3> in the prompt. */
+    references?: { data: string; format: string }[];
 }
 
 function headers(): Record<string, string> {
@@ -37,7 +39,7 @@ async function postJson(url: string, body: unknown, signal?: AbortSignal) {
     return res.json();
 }
 
-function parseExtra(raw: string): Record<string, unknown> {
+export function parseExtra(raw: string, label = 'Extra params'): Record<string, unknown> {
     if (!raw.trim()) return {};
     try {
         const value = JSON.parse(raw);
@@ -45,11 +47,11 @@ function parseExtra(raw: string): Record<string, unknown> {
     } catch {
         // fallthrough
     }
-    throw new Error('"Extra params" must be a JSON object, e.g. {"seed": 42}');
+    throw new Error(`"${label}" must be a JSON object, e.g. {"seed": 42}`);
 }
 
 // OpenRouter and WaveSpeed go through the server plugin, which holds the API keys.
-async function generateCloud({ prompt, negative, settings, signal }: GenerateArgs): Promise<VideoResult> {
+async function generateCloud({ prompt, negative, settings, signal, references }: GenerateArgs): Promise<VideoResult> {
     const backend = settings.backend as 'openrouter' | 'wavespeed';
     const cfg = settings.backends[backend];
     const data = await postJson(`${PLUGIN_BASE}/generate`, {
@@ -63,6 +65,7 @@ async function generateCloud({ prompt, negative, settings, signal }: GenerateArg
         resolution: cfg.resolution || undefined,
         audio: backend === 'openrouter' ? settings.audioMode !== 'none' : undefined,
         extra: parseExtra(cfg.extra),
+        references: references?.length ? references : undefined,
     }, signal);
     return { format: data.format, data: data.data };
 }
@@ -121,6 +124,41 @@ export async function generateVideo(args: GenerateArgs): Promise<VideoResult> {
         throw new Error('The backend returned no video data.');
     }
     return result;
+}
+
+/** Draws an appearance card with a WaveSpeed text-to-image model. */
+export async function generateCardImage(prompt: string, model: string, aspect: string, resolution: string, references?: { data: string; format: string }[], extra?: Record<string, unknown>): Promise<VideoResult> {
+    const data = await postJson(`${PLUGIN_BASE}/wavespeed/image`, { prompt, model, aspect, resolution, references, extra });
+    if (!data?.data) throw new Error('WaveSpeed returned no picture.');
+    return { format: data.format, data: data.data };
+}
+
+/**
+ * Draws a picture with a ComfyUI image workflow (an appearance card). Placeholders as in SillyTavern's
+ * Image Generation: "%prompt%", "%negative_prompt%", "%seed%", "%width%", "%height%".
+ */
+export async function generateComfyImage(prompt: string, workflowName: string, url: string, width: number, height: number): Promise<VideoResult> {
+    const wfRes = await fetch('/api/sd/comfy/workflow', {
+        method: 'POST',
+        headers: headers(),
+        body: JSON.stringify({ file_name: workflowName }),
+    });
+    if (!wfRes.ok) throw new Error(`Failed to load workflow: ${await wfRes.text()}`);
+    const values: Record<string, unknown> = { prompt, negative_prompt: '', seed: Math.floor(Math.random() * 2 ** 32), width, height };
+    let workflow: string = await wfRes.json();
+    for (const [key, value] of Object.entries(values)) {
+        workflow = workflow.replaceAll(`"%${key}%"`, JSON.stringify(value));
+    }
+    const data = await postJson('/api/sd/comfy/generate', { url, prompt: `{"prompt": ${workflow}}` });
+    if (!data?.data) throw new Error('ComfyUI returned no picture.');
+    return { format: data.format, data: data.data };
+}
+
+/** Draws an appearance card with an OpenRouter image model (through the plugin), optionally from a reference picture. */
+export async function generateOpenRouterCardImage(prompt: string, model: string, aspect: string, references: { data: string; format: string }[] = [], extra?: Record<string, unknown>): Promise<VideoResult> {
+    const data = await postJson(`${PLUGIN_BASE}/openrouter/image`, { prompt, model, aspect, references, extra });
+    if (!data?.data) throw new Error('OpenRouter returned no picture.');
+    return { format: data.format, data: data.data };
 }
 
 export async function listComfyWorkflows(): Promise<string[]> {
